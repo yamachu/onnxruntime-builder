@@ -1168,7 +1168,15 @@ jobs:
           path: VOICEVOX_ORT_TERMS.md
 
   prepare-release-metadata:
-    needs: [config, create-draft-release, build-onnxruntime, build-wasm-static-lib, build-xcframework, get-terms]
+    needs:
+      [
+        config,
+        create-draft-release,
+        build-onnxruntime,
+        build-wasm-static-lib,
+        build-xcframework,
+        get-terms,
+      ]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
