@@ -953,7 +953,7 @@ jobs:
           upload-url: ${{ fromJson(needs.create-draft-release.outputs.release).upload_url }}
           files: ${{ env.RELEASE_NAME }}.tgz
 
-  build-wasm-static-lib:
+  build-wasm-side-module:
     needs: create-draft-release
     runs-on: ubuntu-22.04
     permissions:
@@ -965,7 +965,7 @@ jobs:
       - name: Generate RELEASE_NAME
         id: gen-envs
         run: |
-          RELEASE_NAME=$TARGET_LIBRARY-wasm-static-$ONNXRUNTIME_VERSION
+          RELEASE_NAME=$TARGET_LIBRARY-emscripten-wasm32-$ONNXRUNTIME_VERSION
           echo "release-name=$RELEASE_NAME" >> "$GITHUB_OUTPUT"
           echo "RELEASE_NAME=$RELEASE_NAME" >> "$GITHUB_ENV"
 
@@ -1020,7 +1020,7 @@ jobs:
         id: build
         env:
           # Rustのwasm32-unknown-emscriptenは常に-fwasm-exceptionsでリンクするため、それに揃える
-          EMCC_CFLAGS: -fwasm-exceptions
+          EMCC_CFLAGS: -fwasm-exceptions -fPIC
         run: |
           cd cmake/external/emsdk
           # onnxruntime 1.23.2 で使用している Emscripten のバージョン
@@ -1040,6 +1040,17 @@ jobs:
             --disable_wasm_exception_catching \
             --disable_rtti \
             --skip_tests \
+            --cmake_extra_defines CMAKE_POSITION_INDEPENDENT_CODE=ON \
+            1${{ env.TARGET_LIBRARY == 'onnxruntime' && '>&1' || '>> wasm_stdout.txt' }} \
+            2${{ env.TARGET_LIBRARY == 'onnxruntime' && '>&2' || '>> wasm_stderr.txt' }}
+
+          emcc \
+            -O3 \
+            -msimd128 \
+            -sSIDE_MODULE=2 \
+            -sEXPORTED_FUNCTIONS=_OrtGetApiBase \
+            ./build/Release/libonnxruntime_webassembly.a \
+            -o "./build/Release/lib$TARGET_LIBRARY.so" \
             1${{ env.TARGET_LIBRARY == 'onnxruntime' && '>&1' || '>> wasm_stdout.txt' }} \
             2${{ env.TARGET_LIBRARY == 'onnxruntime' && '>&2' || '>> wasm_stderr.txt' }}
 
@@ -1068,13 +1079,13 @@ jobs:
           && env.TARGET_LIBRARY == 'voicevox_onnxruntime'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: log_${{ env.TARGET_LIBRARY }}-wasm-static
+          name: log_${{ env.TARGET_LIBRARY }}-emscripten-wasm32
           path: wasm_*.txt.gpg
 
       - name: Organize artifact
         run: |
           mkdir -p ./artifact/{lib,include}
-          cp ./build/Release/libonnxruntime_webassembly.a ./artifact/lib/
+          cp "./build/Release/lib$TARGET_LIBRARY.so" ./artifact/lib/
           cp -R ./include/onnxruntime ./artifact/include/
           git rev-parse HEAD > ./artifact/GIT_COMMIT_ID
           cp ./VERSION_NUMBER ./artifact/
@@ -1088,7 +1099,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ${{ env.TARGET_LIBRARY }}-wasm-static
+          name: ${{ env.TARGET_LIBRARY }}-emscripten-wasm32
           path: artifact/*
 
       - name: Rearchive artifact
@@ -1173,7 +1184,7 @@ jobs:
         config,
         create-draft-release,
         build-onnxruntime,
-        build-wasm-static-lib,
+        build-wasm-side-module,
         build-xcframework,
         get-terms,
       ]
@@ -1254,11 +1265,12 @@ jobs:
             </tbody>
           </table>
 
-          ## WebAssembly静的ライブラリ
+          ## WebAssemblyサイドモジュール
 
-          SIMD有効、スレッド無効。
+          Emscriptenのサイドモジュール（-sSIDE_MODULE=2）。メインモジュールからdlopenして使う。
+          SIMD有効、スレッド無効。Emscripten 4.0.8、-fwasm-exceptionsでビルドしたメインモジュールである必要がある。
 
-          <table data-voicevox-onnxruntime-specs-format-version="1" data-voicevox-onnxruntime-specs-type="wasm-static-libs">
+          <table data-voicevox-onnxruntime-specs-format-version="1" data-voicevox-onnxruntime-specs-type="wasm-side-modules">
             <thead>
               <tr>
                 <th>OS</th>
@@ -1272,7 +1284,7 @@ jobs:
                 <td>Emscripten</td>
                 <td>wasm32</td>
                 <td>CPU</td>
-                <td><a href="https://github.com/$GITHUB_REPOSITORY/releases/download/${{ needs.config.outputs.tag }}/${{ needs.build-wasm-static-lib.outputs.release-name }}.tgz">${{ needs.build-wasm-static-lib.outputs.release-name }}.tgz</a></td>
+                <td><a href="https://github.com/$GITHUB_REPOSITORY/releases/download/${{ needs.config.outputs.tag }}/${{ needs.build-wasm-side-module.outputs.release-name }}.tgz">${{ needs.build-wasm-side-module.outputs.release-name }}.tgz</a></td>
               </tr>
             </tbody>
           </table>
