@@ -1020,7 +1020,7 @@ jobs:
         id: build
         env:
           # Rustのwasm32-unknown-emscriptenは常に-fwasm-exceptionsでリンクするため、それに揃える
-          EMCC_CFLAGS: -fwasm-exceptions -fPIC
+          EMCC_CFLAGS: -fwasm-exceptions -fPIC -pthread
         run: |
           cd cmake/external/emsdk
           # onnxruntime 1.23.2 で使用している Emscripten のバージョン
@@ -1037,6 +1037,7 @@ jobs:
             --parallel \
             --build_wasm_static_lib \
             --enable_wasm_simd \
+            --enable_wasm_threads \
             --disable_wasm_exception_catching \
             --disable_rtti \
             --skip_tests \
@@ -1268,7 +1269,7 @@ jobs:
           ## WebAssemblyサイドモジュール
 
           Emscriptenのサイドモジュール（-sSIDE_MODULE=2）。メインモジュールからdlopenして使う。
-          SIMD有効、スレッド無効。Emscripten 4.0.8、-fwasm-exceptionsでビルドしたメインモジュールである必要がある。
+          SIMD有効。Emscripten 4.0.8、-fwasm-exceptionsならびにスレッド対応（-pthread）でビルドしたメインモジュールである必要がある。
 
           <table data-voicevox-onnxruntime-specs-format-version="1" data-voicevox-onnxruntime-specs-type="wasm-side-modules">
             <thead>
