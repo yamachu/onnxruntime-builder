@@ -1144,30 +1144,6 @@ jobs:
               </tr>
             </tbody>
           </table>
-
-          ## WebAssemblyサイドモジュール
-
-          Emscriptenのサイドモジュール（-sSIDE_MODULE=2）。メインモジュールからdlopenして使う。
-          SIMD有効。Emscripten 4.0.8、-fwasm-exceptionsならびにスレッド対応（-pthread）でビルドしたメインモジュールである必要がある。
-
-          <table data-voicevox-onnxruntime-specs-format-version="1" data-voicevox-onnxruntime-specs-type="wasm-side-modules">
-            <thead>
-              <tr>
-                <th>OS</th>
-                <th>ｱｰｷﾃｸﾁｬ</th>
-                <th>デバイス</th>
-                <th>名前</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Emscripten</td>
-                <td>wasm32</td>
-                <td>CPU</td>
-                <td><a href="https://github.com/$GITHUB_REPOSITORY/releases/download/${{ needs.config.outputs.tag }}/${{ needs.build-wasm-side-module.outputs.release-name }}.tgz">${{ needs.build-wasm-side-module.outputs.release-name }}.tgz</a></td>
-              </tr>
-            </tbody>
-          </table>
           EOF
             )
           fi

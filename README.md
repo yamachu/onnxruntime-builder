@@ -6,6 +6,16 @@ VOICEVOX COREで利用するonnxruntimeのビルドを行うリポジトリ
 
 [`build`ワークフロー]をworkflow_dispatchで起動。
 
+### WebAssembly
+
+WebAssembly向けには、Emscriptenのサイドモジュール（`-sSIDE_MODULE=2`）をビルドし、他のOSと同様に動的ライブラリとして配布する。メインモジュールから`dlopen`して使う。
+
+SIMDとスレッド対応を有効にしてビルドしている。メインモジュールは以下の条件でビルドする必要がある。
+
+- Emscriptenのバージョンが[`build`ワークフロー]の`WASM_EMSDK_VERSION`と一致する
+- `-fwasm-exceptions`を指定する
+- `-pthread`を指定する（実行時にCOOP/COEPヘッダがなくてもシングルスレッドで動作する）
+
 ## Lint
 
 [mise](https://mise.jdx.dev/)でツールをインストールし、チェックを実行する。
