@@ -75,6 +75,7 @@ env:
     ${{ inputs.commit_hash || format('v{0}', inputs.version || '1.23.2') }}
   VOICEVOX_ONNXRUNTIME_CHECKOUT_REF: |-
     ${{ inputs.commit_hash || format('refs/tags/v{0}-voicevox', inputs.version || '1.23.2') }}
+  WASM_EMSDK_VERSION: "4.0.8" # ONNX Runtime v1.23.2のデフォルトに合わせる
   RELEASE: |- # workflow_dispatchでのreleaseフラグがあればリリースする
     ${{ inputs.release }}
 
@@ -419,6 +420,20 @@ jobs:
               --cmake_extra_defines
               onnxruntime_BUILD_UNIT_TESTS=OFF
             release_config: Release-iphonesimulator
+          - artifact_name: ${{ inputs.target || 'onnxruntime' }}-emscripten-wasm32
+            os: ubuntu-22.04
+            spec_os: Emscripten
+            spec_arch: wasm32
+            build_opts: |-
+              --build_wasm_static_lib
+              --emsdk_version ${{ env.WASM_EMSDK_VERSION }}
+              --enable_wasm_simd
+              --enable_wasm_threads
+              --disable_wasm_exception_catching
+              --disable_rtti
+              --skip_tests
+              --cmake_extra_defines CMAKE_POSITION_INDEPENDENT_CODE=ON
+            release_config: Release
           YAML
 
           if ${{ github.event_name == 'workflow_dispatch' }}; then
@@ -437,7 +452,7 @@ jobs:
           fi
 
           matrix=$(yq -o=json -I=0 matrix.yml)
-          if [ "$matrix" = '[]' ]; then
+          if ! jq -e 'any(.[]; .spec_os != "Emscripten")' <<< "$matrix" > /dev/null; then
             echo "::error title=ビルド対象エラー::少なくとも1つのOSを選択してください"
             exit 1
           fi
@@ -721,17 +736,36 @@ jobs:
           build_opts=(
           ${{ matrix.build_opts }}
           )
+          if ${{ matrix.spec_os == 'Emscripten' }}; then
+            # Rustのwasm32-unknown-emscriptenは常に-fwasm-exceptionsでリンクするため、それに揃える
+            export EMCC_CFLAGS='-fwasm-exceptions -fPIC -pthread'
+          else
+            build_opts=(--build_shared_lib "${build_opts[@]}")
+          fi
 
-          python ./tools/ci_build/build.py \
-            --build_dir ./build \
-            --config Release \
-            --update \
-            --build \
-            --parallel \
-            --build_shared_lib \
-            "${build_opts[@]}" \
-            1${{ env.TARGET_LIBRARY == 'onnxruntime' && '>&1' || format('>> {0}_stdout.txt', matrix.artifact_name) }} \
-            2${{ env.TARGET_LIBRARY == 'onnxruntime' && '>&2' || format('>> {0}_stderr.txt', matrix.artifact_name) }}
+          (
+            python ./tools/ci_build/build.py \
+              --build_dir ./build \
+              --config Release \
+              --update \
+              --build \
+              --parallel \
+              "${build_opts[@]}"
+
+            if ${{ matrix.spec_os == 'Emscripten' }}; then
+              # build.pyがemsdkをインストール・有効化してから、このシェルで読み込む
+              source ./cmake/external/emsdk/emsdk_env.sh
+              emcc \
+                -O3 \
+                -msimd128 \
+                -sSIDE_MODULE=2 \
+                -sEXPORTED_FUNCTIONS=_OrtGetApiBase \
+                ./build/Release/libonnxruntime_webassembly.a \
+                -o "./build/Release/lib$TARGET_LIBRARY.so"
+            fi
+          ) \
+            1>${{ env.TARGET_LIBRARY == 'onnxruntime' && '&1' || format('> {0}_stdout.txt', matrix.artifact_name) }} \
+            2>${{ env.TARGET_LIBRARY == 'onnxruntime' && '&2' || format('> {0}_stderr.txt', matrix.artifact_name) }}
 
       - name: Inspect the build directory for debug
         id: inspect-build-dir
@@ -803,6 +837,7 @@ jobs:
           sudo apt-get install -y binutils"$ARCH_SUFFIX"
 
       - name: Organize artifact
+        if: matrix.spec_os != 'Emscripten'
         run: |
           if [ ${{ runner.os }} != Windows ]; then
             cd ./build/Release
@@ -863,6 +898,21 @@ jobs:
             mv ./build/third-party-notices.html ./build/${{ matrix.artifact_name }}
           fi
           mv build/${{ matrix.artifact_name }} ./artifact/
+
+      - name: Organize WebAssembly artifact
+        if: matrix.spec_os == 'Emscripten'
+        run: |
+          mkdir -p ./artifact/{lib,include}
+          cp "./build/Release/lib$TARGET_LIBRARY.so" ./artifact/lib/
+          cp -R ./include/onnxruntime ./artifact/include/
+          git rev-parse HEAD > ./artifact/GIT_COMMIT_ID
+          cp ./VERSION_NUMBER ./artifact/
+          if [ "$TARGET_LIBRARY" = voicevox_onnxruntime ]; then
+            cp ./VOICEVOX_ORT_TERMS.md ./artifact/TERMS.txt
+            cp ./build/third-party-notices.html ./artifact/
+          else
+            cp ./{LICENSE,README.md,ThirdPartyNotices.txt} ./artifact/
+          fi
 
       - name: Code signing (Windows)
         if: runner.os == 'Windows' && inputs.code_signing
@@ -953,169 +1003,6 @@ jobs:
           upload-url: ${{ fromJson(needs.create-draft-release.outputs.release).upload_url }}
           files: ${{ env.RELEASE_NAME }}.tgz
 
-  build-wasm-side-module:
-    needs: create-draft-release
-    runs-on: ubuntu-22.04
-    permissions:
-      contents: write
-    environment: ${{ inputs.target == 'voicevox_onnxruntime' && 'production' || '' }}
-    outputs:
-      release-name: ${{ steps.gen-envs.outputs.release-name }}
-    steps:
-      - name: Generate RELEASE_NAME
-        id: gen-envs
-        run: |
-          RELEASE_NAME=$TARGET_LIBRARY-emscripten-wasm32-$ONNXRUNTIME_VERSION
-          echo "release-name=$RELEASE_NAME" >> "$GITHUB_OUTPUT"
-          echo "RELEASE_NAME=$RELEASE_NAME" >> "$GITHUB_ENV"
-
-      - name: Checkout
-        if: env.TARGET_LIBRARY == 'onnxruntime'
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          repository: microsoft/onnxruntime
-          submodules: recursive
-          ref: v${{ env.ONNXRUNTIME_VERSION }}
-
-      - name: Checkout
-        if: env.TARGET_LIBRARY == 'voicevox_onnxruntime'
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          repository: microsoft/onnxruntime
-          submodules: recursive
-          ref: v${{ env.ONNXRUNTIME_VERSION }}
-          token: ${{ secrets.PRODUCTION_GITHUB_TOKEN }}
-
-      - name: Switch to production
-        id: switch-to-production
-        if: env.TARGET_LIBRARY == 'voicevox_onnxruntime'
-        run: |
-          (
-            git remote add private "$PRODUCTION_REPOSITORY_URL"
-            git fetch private "refs/tags/v$ONNXRUNTIME_VERSION-voicevox"
-            git switch -d FETCH_HEAD
-          ) 1>>/dev/null 2>>/dev/null
-        env:
-          PRODUCTION_REPOSITORY_URL: ${{ secrets.PRODUCTION_REPOSITORY_URL }}
-
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: "3.12"
-
-      - name: Checkout builder
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          path: builder
-
-      - name: Apply patch
-        run: |
-          find ./builder -name '*.patch' -exec git apply --ignore-whitespace --reject --whitespace=fix --verbose {} +
-
-      - name: Run prepare.bash
-        id: prepare
-        if: env.TARGET_LIBRARY == 'voicevox_onnxruntime'
-        run: ./prepare.bash 1>>wasm_stdout.txt 2>>wasm_stderr.txt
-
-      - name: Build ONNX Runtime
-        id: build
-        env:
-          # Rustのwasm32-unknown-emscriptenは常に-fwasm-exceptionsでリンクするため、それに揃える
-          EMCC_CFLAGS: -fwasm-exceptions -fPIC -pthread
-        run: |
-          cd cmake/external/emsdk
-          # onnxruntime 1.23.2 で使用している Emscripten のバージョン
-          ./emsdk install 4.0.8
-          ./emsdk activate 4.0.8
-          source ./emsdk_env.sh
-          cd "$GITHUB_WORKSPACE"
-
-          python ./tools/ci_build/build.py \
-            --build_dir ./build \
-            --config Release \
-            --update \
-            --build \
-            --parallel \
-            --build_wasm_static_lib \
-            --enable_wasm_simd \
-            --enable_wasm_threads \
-            --disable_wasm_exception_catching \
-            --disable_rtti \
-            --skip_tests \
-            --cmake_extra_defines CMAKE_POSITION_INDEPENDENT_CODE=ON \
-            1${{ env.TARGET_LIBRARY == 'onnxruntime' && '>&1' || '>> wasm_stdout.txt' }} \
-            2${{ env.TARGET_LIBRARY == 'onnxruntime' && '>&2' || '>> wasm_stderr.txt' }}
-
-          emcc \
-            -O3 \
-            -msimd128 \
-            -sSIDE_MODULE=2 \
-            -sEXPORTED_FUNCTIONS=_OrtGetApiBase \
-            ./build/Release/libonnxruntime_webassembly.a \
-            -o "./build/Release/lib$TARGET_LIBRARY.so" \
-            1${{ env.TARGET_LIBRARY == 'onnxruntime' && '>&1' || '>> wasm_stdout.txt' }} \
-            2${{ env.TARGET_LIBRARY == 'onnxruntime' && '>&2' || '>> wasm_stderr.txt' }}
-
-      - name: Encrypt log
-        if: |
-          failure()
-          && (
-            steps.switch-to-production.outcome == 'failure'
-            || steps.prepare.outcome == 'failure'
-            || steps.build.outcome == 'failure'
-          )
-          && env.TARGET_LIBRARY == 'voicevox_onnxruntime'
-        run: |
-          for file in ./wasm_{stdout,stderr}.txt; do
-            gpg -ef ./builder/log-encryption-pub.asc "$file"
-          done
-
-      - name: Upload the encrypted log
-        if: |
-          failure()
-          && (
-            steps.switch-to-production.outcome == 'failure'
-            || steps.prepare.outcome == 'failure'
-            || steps.build.outcome == 'failure'
-          )
-          && env.TARGET_LIBRARY == 'voicevox_onnxruntime'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: log_${{ env.TARGET_LIBRARY }}-emscripten-wasm32
-          path: wasm_*.txt.gpg
-
-      - name: Organize artifact
-        run: |
-          mkdir -p ./artifact/{lib,include}
-          cp "./build/Release/lib$TARGET_LIBRARY.so" ./artifact/lib/
-          cp -R ./include/onnxruntime ./artifact/include/
-          git rev-parse HEAD > ./artifact/GIT_COMMIT_ID
-          cp ./VERSION_NUMBER ./artifact/
-          if [ "$TARGET_LIBRARY" = voicevox_onnxruntime ]; then
-            cp ./VOICEVOX_ORT_TERMS.md ./artifact/TERMS.txt
-            cp ./build/third-party-notices.html ./artifact/
-          else
-            cp ./{LICENSE,README.md,ThirdPartyNotices.txt} ./artifact/
-          fi
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: ${{ env.TARGET_LIBRARY }}-emscripten-wasm32
-          path: artifact/*
-
-      - name: Rearchive artifact
-        if: env.RELEASE == 'true'
-        run: |
-          mv artifact/ "$RELEASE_NAME"
-          tar cfz "$RELEASE_NAME.tgz" "$RELEASE_NAME/"
-
-      - name: Upload to Release
-        if: env.RELEASE == 'true'
-        uses: ./builder/.github/actions/upload-gh-release-assets
-        with:
-          upload-url: ${{ fromJson(needs.create-draft-release.outputs.release).upload_url }}
-          files: ${{ env.RELEASE_NAME }}.tgz
-
   build-xcframework:
     needs: [config, create-draft-release, build-onnxruntime]
     runs-on: ${{ needs.config.outputs.build-ios == 'true' && 'macos-15' || 'ubuntu-22.04' }}
@@ -1180,15 +1067,7 @@ jobs:
           path: VOICEVOX_ORT_TERMS.md
 
   prepare-release-metadata:
-    needs:
-      [
-        config,
-        create-draft-release,
-        build-onnxruntime,
-        build-wasm-side-module,
-        build-xcframework,
-        get-terms,
-      ]
+    needs: [config, create-draft-release, build-onnxruntime, build-xcframework, get-terms]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
