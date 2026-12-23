@@ -60,6 +60,11 @@ on:
         type: boolean
         required: false
         default: true
+      build_wasm:
+        description: "WebAssembly版をビルドする"
+        type: boolean
+        required: false
+        default: true
       build_webgpu:
         description: "WebGPU版もビルドする"
         type: boolean
@@ -443,7 +448,8 @@ jobs:
                 (.spec_os == "Linux" and ${{ inputs.build_linux == false }}) or
                 (.spec_os == "macOS" and ${{ inputs.build_macos == false }}) or
                 (.spec_os == "Android" and ${{ inputs.build_android == false }}) or
-                (.spec_os == "iOS" and ${{ inputs.build_ios == false }})
+                (.spec_os == "iOS" and ${{ inputs.build_ios == false }}) or
+                (.spec_os == "Emscripten" and ${{ inputs.build_wasm == false }})
               ))
             ' matrix.yml
           fi
@@ -452,7 +458,7 @@ jobs:
           fi
 
           matrix=$(yq -o=json -I=0 matrix.yml)
-          if ! jq -e 'any(.[]; .spec_os != "Emscripten")' <<< "$matrix" > /dev/null; then
+          if [ "$matrix" = '[]' ]; then
             echo "::error title=ビルド対象エラー::少なくとも1つのOSを選択してください"
             exit 1
           fi
