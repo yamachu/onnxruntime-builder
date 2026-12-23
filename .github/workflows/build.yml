@@ -837,15 +837,20 @@ jobs:
     permissions:
       contents: write
     environment: ${{ inputs.target == 'voicevox_onnxruntime' && 'production' || '' }}
-    outputs:
-      release-name: ${{ steps.gen-envs.outputs.release-name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - artifact_suffix: ""
+            threads: false
+          - artifact_suffix: -threaded
+            threads: true
+    env:
+      ARTIFACT_NAME: emscripten-wasm32${{ matrix.artifact_suffix }}
     steps:
       - name: Generate RELEASE_NAME
-        id: gen-envs
         run: |
-          RELEASE_NAME=$TARGET_LIBRARY-emscripten-wasm32-$ONNXRUNTIME_VERSION
-          echo "release-name=$RELEASE_NAME" >> "$GITHUB_OUTPUT"
-          echo "RELEASE_NAME=$RELEASE_NAME" >> "$GITHUB_ENV"
+          echo "RELEASE_NAME=$TARGET_LIBRARY-$ARTIFACT_NAME-$ONNXRUNTIME_VERSION" >> "$GITHUB_ENV"
 
       - name: Checkout
         if: env.TARGET_LIBRARY == 'onnxruntime'
@@ -892,14 +897,15 @@ jobs:
       - name: Run prepare.bash
         id: prepare
         if: env.TARGET_LIBRARY == 'voicevox_onnxruntime'
-        run: ./prepare.bash 1>>wasm_stdout.txt 2>>wasm_stderr.txt
+        run: ./prepare.bash 1>>"${ARTIFACT_NAME}_stdout.txt" 2>>"${ARTIFACT_NAME}_stderr.txt"
 
       - name: Build ONNX Runtime
         id: build
         env:
           # Rustのwasm32-unknown-emscriptenは常に-fwasm-exceptionsでリンクするため、それに揃える。
-          # また、サイドモジュールにするため、依存ライブラリも含めて位置独立コードにする
-          EMCC_CFLAGS: -fwasm-exceptions -fPIC
+          # また、サイドモジュールにするため、依存ライブラリも含めて位置独立コードにする。
+          # スレッド対応版では、依存ライブラリも含めてatomicsを有効にする必要がある
+          EMCC_CFLAGS: -fwasm-exceptions -fPIC${{ matrix.threads && ' -pthread' || '' }}
         run: |
           cd cmake/external/emsdk
           # onnxruntime 1.23.2 で使用している Emscripten のバージョン
@@ -916,12 +922,13 @@ jobs:
             --parallel \
             --build_wasm_static_lib \
             --enable_wasm_simd \
+            ${{ matrix.threads && '--enable_wasm_threads' || '' }} \
             --disable_wasm_exception_catching \
             --disable_rtti \
             --skip_tests \
             --cmake_extra_defines CMAKE_POSITION_INDEPENDENT_CODE=ON \
-            1${{ env.TARGET_LIBRARY == 'onnxruntime' && '>&1' || '>> wasm_stdout.txt' }} \
-            2${{ env.TARGET_LIBRARY == 'onnxruntime' && '>&2' || '>> wasm_stderr.txt' }}
+            1${{ env.TARGET_LIBRARY == 'onnxruntime' && '>&1' || format('>> {0}_stdout.txt', env.ARTIFACT_NAME) }} \
+            2${{ env.TARGET_LIBRARY == 'onnxruntime' && '>&2' || format('>> {0}_stderr.txt', env.ARTIFACT_NAME) }}
 
           # 静的ライブラリからEmscriptenのサイドモジュールを作る。
           # メインモジュール側からはOrtGetApiBaseだけをdlsymで取得する
@@ -932,8 +939,8 @@ jobs:
             -sEXPORTED_FUNCTIONS=_OrtGetApiBase \
             ./build/Release/libonnxruntime_webassembly.a \
             -o "./build/Release/lib$TARGET_LIBRARY.so" \
-            1${{ env.TARGET_LIBRARY == 'onnxruntime' && '>&1' || '>> wasm_stdout.txt' }} \
-            2${{ env.TARGET_LIBRARY == 'onnxruntime' && '>&2' || '>> wasm_stderr.txt' }}
+            1${{ env.TARGET_LIBRARY == 'onnxruntime' && '>&1' || format('>> {0}_stdout.txt', env.ARTIFACT_NAME) }} \
+            2${{ env.TARGET_LIBRARY == 'onnxruntime' && '>&2' || format('>> {0}_stderr.txt', env.ARTIFACT_NAME) }}
 
       - name: Encrypt log
         if: |
@@ -945,7 +952,7 @@ jobs:
           )
           && env.TARGET_LIBRARY == 'voicevox_onnxruntime'
         run: |
-          for file in ./wasm_{stdout,stderr}.txt; do
+          for file in "./${ARTIFACT_NAME}"_{stdout,stderr}.txt; do
             gpg -ef ./builder/log-encryption-pub.asc "$file"
           done
 
@@ -960,8 +967,8 @@ jobs:
           && env.TARGET_LIBRARY == 'voicevox_onnxruntime'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: log_${{ env.TARGET_LIBRARY }}-emscripten-wasm32
-          path: wasm_*.txt.gpg
+          name: log_${{ env.TARGET_LIBRARY }}-${{ env.ARTIFACT_NAME }}
+          path: ${{ env.ARTIFACT_NAME }}_*.txt.gpg
 
       - name: Organize artifact
         run: |
@@ -980,7 +987,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ${{ env.TARGET_LIBRARY }}-emscripten-wasm32
+          name: ${{ env.TARGET_LIBRARY }}-${{ env.ARTIFACT_NAME }}
           path: artifact/*
 
       - name: Rearchive artifact
@@ -1207,7 +1214,8 @@ jobs:
           ## WebAssemblyサイドモジュール
 
           Emscriptenのサイドモジュール（-sSIDE_MODULE=2）。メインモジュールからdlopenして使う。
-          SIMD有効、スレッド無効。Emscripten 4.0.8、-fwasm-exceptionsでビルドしたメインモジュールである必要がある。
+          SIMD有効。Emscripten 4.0.8、-fwasm-exceptionsでビルドしたメインモジュールである必要がある。
+          スレッド対応版はスレッド対応（-pthread）のメインモジュールから、非対応版は非対応のメインモジュールから使う必要がある。
 
           <table data-voicevox-onnxruntime-specs-format-version="1" data-voicevox-onnxruntime-specs-type="wasm-side-modules">
             <thead>
@@ -1215,6 +1223,7 @@ jobs:
                 <th>OS</th>
                 <th>ｱｰｷﾃｸﾁｬ</th>
                 <th>デバイス</th>
+                <th>スレッド</th>
                 <th>名前</th>
               </tr>
             </thead>
@@ -1223,7 +1232,15 @@ jobs:
                 <td>Emscripten</td>
                 <td>wasm32</td>
                 <td>CPU</td>
-                <td><a href="https://github.com/$GITHUB_REPOSITORY/releases/download/${{ needs.config.outputs.tag }}/${{ needs.build-wasm-side-module.outputs.release-name }}.tgz">${{ needs.build-wasm-side-module.outputs.release-name }}.tgz</a></td>
+                <td>非対応</td>
+                <td><a href="https://github.com/$GITHUB_REPOSITORY/releases/download/${{ needs.config.outputs.tag }}/$TARGET_LIBRARY-emscripten-wasm32-$ONNXRUNTIME_VERSION.tgz">$TARGET_LIBRARY-emscripten-wasm32-$ONNXRUNTIME_VERSION.tgz</a></td>
+              </tr>
+              <tr>
+                <td>Emscripten</td>
+                <td>wasm32</td>
+                <td>CPU</td>
+                <td>対応</td>
+                <td><a href="https://github.com/$GITHUB_REPOSITORY/releases/download/${{ needs.config.outputs.tag }}/$TARGET_LIBRARY-emscripten-wasm32-threaded-$ONNXRUNTIME_VERSION.tgz">$TARGET_LIBRARY-emscripten-wasm32-threaded-$ONNXRUNTIME_VERSION.tgz</a></td>
               </tr>
             </tbody>
           </table>
